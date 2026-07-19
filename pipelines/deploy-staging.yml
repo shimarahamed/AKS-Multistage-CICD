@@ -1,0 +1,63 @@
+# =====================================================================
+# DEPLOY: STAGING
+# Triggered on successful dev deployment. Requires ONE manual approval,
+# configured on the 'aks-staging' Environment in Azure DevOps
+# (Environments > aks-staging > Approvals and checks > Approvals).
+# =====================================================================
+trigger: none
+
+resources:
+  pipelines:
+    - pipeline: devPipeline
+      source: 'deploy-dev'
+      trigger:
+        branches:
+          include: [main]
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  - group: aks-cicd-common
+  - name: imageTag
+    value: '$(resources.pipeline.devPipeline.runName)'
+
+stages:
+  - stage: DeployStaging
+    displayName: 'Deploy to AKS (staging)'
+    jobs:
+      - deployment: DeployStaging
+        displayName: 'Rollout staging namespace'
+        environment: 'aks-staging'   # Approval gate #1 lives on this Environment
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - template: templates/deploy-services.yml
+                  parameters:
+                    environment: 'staging'
+
+  - stage: NotifyStaging
+    displayName: 'Slack Notification'
+    dependsOn: DeployStaging
+    condition: always()
+    jobs:
+      - job: Notify
+        steps:
+          - task: AzureKeyVault@2
+            displayName: 'Fetch Slack webhook from Key Vault'
+            inputs:
+              azureSubscription: '$(azureServiceConnection)'
+              KeyVaultName: '$(keyVaultName)'
+              SecretsFilter: 'slack-webhook-url'
+          - template: templates/slack-notify.yml
+            parameters:
+              stageName: 'Deploy STAGING'
+              status: 'succeeded'
+              condition: "eq(stageDependencies.DeployStaging.result, 'Succeeded')"
+          - template: templates/slack-notify.yml
+            parameters:
+              stageName: 'Deploy STAGING'
+              status: 'failed'
+              condition: "ne(stageDependencies.DeployStaging.result, 'Succeeded')"

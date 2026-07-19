@@ -1,0 +1,80 @@
+# Renders manifests for the target environment and applies them to AKS.
+# Waits for rollout of every deployment before reporting success.
+parameters:
+  - name: environment
+    type: string     # dev | staging | prod
+  - name: rollbackOnFailure
+    type: boolean
+    default: false
+
+steps:
+  - task: AzureKeyVault@2
+    displayName: 'Fetch secrets from Key Vault'
+    inputs:
+      azureSubscription: '$(azureServiceConnection)'
+      KeyVaultName: '$(keyVaultName)'
+      SecretsFilter: 'slack-webhook-url,acr-name'
+      RunAsPreJob: false
+
+  - task: KubeloginInstaller@0
+    displayName: 'Install kubelogin'
+
+  - task: AzureCLI@2
+    displayName: 'Deploy to ${{ parameters.environment }}'
+    inputs:
+      azureSubscription: '$(azureServiceConnection)'
+      scriptType: 'bash'
+      scriptLocation: 'inlineScript'
+      inlineScript: |
+        set -euo pipefail
+        az aks get-credentials -g "$(resourceGroup)" -n "$(aksClusterName)" --overwrite-existing
+        kubelogin convert-kubeconfig -l azurecli
+
+        # Load env-specific values
+        set -a
+        source k8s/overlays/${{ parameters.environment }}/values.env
+        set +a
+        export ACR_NAME="$(acr-name)"
+        export IMAGE_TAG="$(imageTag)"
+
+        kubectl apply -f k8s/base/namespaces.yaml
+
+        for svc in a b c; do
+          envsubst < k8s/base/service-$svc-deployment.yaml | kubectl apply -f -
+        done
+
+  - task: AzureCLI@2
+    displayName: 'Health check: wait for rollout'
+    inputs:
+      azureSubscription: '$(azureServiceConnection)'
+      scriptType: 'bash'
+      scriptLocation: 'inlineScript'
+      inlineScript: |
+        set -euo pipefail
+        source k8s/overlays/${{ parameters.environment }}/values.env
+        FAILED=0
+        for svc in a b c; do
+          if ! kubectl rollout status deployment/service-$svc -n "$NAMESPACE" --timeout=180s; then
+            echo "##vso[task.logissue type=error]Rollout failed for service-$svc in $NAMESPACE"
+            FAILED=1
+          fi
+        done
+        exit $FAILED
+
+  - ${{ if eq(parameters.rollbackOnFailure, true) }}:
+    - task: AzureCLI@2
+      displayName: 'ROLLBACK: revert failed deployments'
+      condition: failed()
+      inputs:
+        azureSubscription: '$(azureServiceConnection)'
+        scriptType: 'bash'
+        scriptLocation: 'inlineScript'
+        inlineScript: |
+          set -euo pipefail
+          source k8s/overlays/${{ parameters.environment }}/values.env
+          for svc in a b c; do
+            echo "Rolling back service-$svc in $NAMESPACE to previous revision..."
+            kubectl rollout undo deployment/service-$svc -n "$NAMESPACE" || true
+            kubectl rollout status deployment/service-$svc -n "$NAMESPACE" --timeout=180s || true
+          done
+          echo "##vso[task.logissue type=warning]Production rollback executed. Investigate build $(imageTag)."

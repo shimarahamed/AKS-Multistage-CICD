@@ -1,0 +1,62 @@
+# =====================================================================
+# DEPLOY: DEV
+# Automatically triggered when build-pipeline completes successfully.
+# No approval gate — dev is a fast-feedback environment.
+# =====================================================================
+trigger: none
+
+resources:
+  pipelines:
+    - pipeline: buildPipeline
+      source: 'build-pipeline'      # name of the build pipeline in Azure DevOps
+      trigger:
+        branches:
+          include: [main]
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  - group: aks-cicd-common
+  - name: imageTag
+    value: '$(resources.pipeline.buildPipeline.runName)'
+
+stages:
+  - stage: DeployDev
+    displayName: 'Deploy to AKS (dev)'
+    jobs:
+      - deployment: DeployDev
+        displayName: 'Rollout dev namespace'
+        environment: 'aks-dev'       # Azure DevOps Environment (no approvals attached)
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - template: templates/deploy-services.yml
+                  parameters:
+                    environment: 'dev'
+
+  - stage: NotifyDev
+    displayName: 'Slack Notification'
+    dependsOn: DeployDev
+    condition: always()
+    jobs:
+      - job: Notify
+        steps:
+          - task: AzureKeyVault@2
+            displayName: 'Fetch Slack webhook from Key Vault'
+            inputs:
+              azureSubscription: '$(azureServiceConnection)'
+              KeyVaultName: '$(keyVaultName)'
+              SecretsFilter: 'slack-webhook-url'
+          - template: templates/slack-notify.yml
+            parameters:
+              stageName: 'Deploy DEV'
+              status: 'succeeded'
+              condition: "eq(stageDependencies.DeployDev.result, 'Succeeded')"
+          - template: templates/slack-notify.yml
+            parameters:
+              stageName: 'Deploy DEV'
+              status: 'failed'
+              condition: "ne(stageDependencies.DeployDev.result, 'Succeeded')"

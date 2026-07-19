@@ -1,0 +1,44 @@
+# Builds one service image, runs its unit tests inside the build stage,
+# then pushes to ACR with both the build tag and 'latest'.
+parameters:
+  - name: serviceName
+    type: string
+  - name: servicePath
+    type: string
+  - name: testCommand
+    type: string
+
+steps:
+  - ${{ if contains(parameters.testCommand, 'pytest') }}:
+    - task: UsePythonVersion@0
+      inputs:
+        versionSpec: '3.12'
+      displayName: 'Use Python 3.12'
+    - bash: |
+        cd ${{ parameters.servicePath }}
+        pip install -r requirements.txt
+        ${{ parameters.testCommand }}
+      displayName: 'Unit tests: ${{ parameters.serviceName }}'
+
+  - ${{ if contains(parameters.testCommand, 'npm') }}:
+    - task: NodeTool@0
+      inputs:
+        versionSpec: '20.x'
+      displayName: 'Use Node 20'
+    - bash: |
+        cd ${{ parameters.servicePath }}
+        npm install
+        ${{ parameters.testCommand }}
+      displayName: 'Unit tests: ${{ parameters.serviceName }}'
+
+  - task: Docker@2
+    displayName: 'Build & push ${{ parameters.serviceName }}'
+    inputs:
+      containerRegistry: '$(acrServiceConnection)'
+      repository: '${{ parameters.serviceName }}'
+      command: 'buildAndPush'
+      Dockerfile: '${{ parameters.servicePath }}/Dockerfile'
+      buildContext: '${{ parameters.servicePath }}'
+      tags: |
+        $(Build.BuildNumber)
+        latest

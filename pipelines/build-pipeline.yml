@@ -1,0 +1,74 @@
+# =====================================================================
+# BUILD PIPELINE
+# Runs unit tests for all 3 services, builds Docker images, pushes to ACR.
+# deploy-dev.yml consumes this pipeline as a resource and triggers on success.
+# =====================================================================
+trigger:
+  branches:
+    include: [main]
+  paths:
+    include: [services/*, pipelines/*, k8s/*]
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  - group: aks-cicd-common        # holds: azureServiceConnection, acrServiceConnection,
+                                  #        keyVaultName, resourceGroup, aksClusterName
+  - name: imageTag
+    value: '$(Build.BuildNumber)'
+
+stages:
+  - stage: Build
+    displayName: 'Build, Test & Push Images'
+    jobs:
+      - job: BuildServiceA
+        displayName: 'service-a (Flask)'
+        steps:
+          - template: templates/build-and-push.yml
+            parameters:
+              serviceName: 'service-a'
+              servicePath: 'services/service-a'
+              testCommand: 'python -m pytest -v'
+
+      - job: BuildServiceB
+        displayName: 'service-b (Flask)'
+        steps:
+          - template: templates/build-and-push.yml
+            parameters:
+              serviceName: 'service-b'
+              servicePath: 'services/service-b'
+              testCommand: 'python -m pytest -v'
+
+      - job: BuildServiceC
+        displayName: 'service-c (Express)'
+        steps:
+          - template: templates/build-and-push.yml
+            parameters:
+              serviceName: 'service-c'
+              servicePath: 'services/service-c'
+              testCommand: 'npm test'
+
+  - stage: NotifyBuild
+    displayName: 'Slack Notification'
+    dependsOn: Build
+    condition: always()
+    jobs:
+      - job: Notify
+        steps:
+          - task: AzureKeyVault@2
+            displayName: 'Fetch Slack webhook from Key Vault'
+            inputs:
+              azureSubscription: '$(azureServiceConnection)'
+              KeyVaultName: '$(keyVaultName)'
+              SecretsFilter: 'slack-webhook-url'
+          - template: templates/slack-notify.yml
+            parameters:
+              stageName: 'Build & Push'
+              status: 'succeeded'
+              condition: "eq(stageDependencies.Build.result, 'Succeeded')"
+          - template: templates/slack-notify.yml
+            parameters:
+              stageName: 'Build & Push'
+              status: 'failed'
+              condition: "ne(stageDependencies.Build.result, 'Succeeded')"

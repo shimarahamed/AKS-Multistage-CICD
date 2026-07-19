@@ -1,0 +1,24 @@
+# Reusable Slack notification step.
+# Webhook URL is pulled from Key Vault (secret: slack-webhook-url) by the calling pipeline.
+parameters:
+  - name: stageName
+    type: string
+  - name: status
+    type: string   # succeeded | failed
+  - name: condition
+    type: string
+
+steps:
+  - bash: |
+      COLOR=$([ "${{ parameters.status }}" = "succeeded" ] && echo "#36a64f" || echo "#cc0000")
+      EMOJI=$([ "${{ parameters.status }}" = "succeeded" ] && echo ":white_check_mark:" || echo ":x:")
+      curl -sS -X POST -H 'Content-type: application/json' \
+        --data "{
+          \"attachments\": [{
+            \"color\": \"$COLOR\",
+            \"text\": \"$EMOJI *${{ parameters.stageName }}* ${{ parameters.status }} | Pipeline: $(Build.DefinitionName) | Build: $(Build.BuildNumber) | Branch: $(Build.SourceBranchName)\"
+          }]
+        }" \
+        "$(slack-webhook-url)"
+    displayName: 'Slack: ${{ parameters.stageName }} ${{ parameters.status }}'
+    condition: ${{ parameters.condition }}

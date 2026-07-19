@@ -1,0 +1,17 @@
+{
+  "name": "service-c",
+  "version": "1.0.0",
+  "description": "Node.js Express microservice for AKS multi-stage pipeline demo",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "jest --ci"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  },
+  "devDependencies": {
+    "jest": "^29.7.0",
+    "supertest": "^7.0.0"
+  }
+}

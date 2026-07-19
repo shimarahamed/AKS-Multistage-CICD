@@ -1,0 +1,69 @@
+# =====================================================================
+# DEPLOY: PRODUCTION
+# Triggered on successful staging deployment. Requires a SECOND manual
+# approval, configured on the 'aks-prod' Environment (different approver
+# group than staging — e.g. release managers).
+#
+# ROLLBACK: if the post-deploy health check (kubectl rollout status on
+# all 3 deployments) fails, the pipeline automatically runs
+# `kubectl rollout undo` on every service in the prod namespace and
+# flags the run with a warning.
+# =====================================================================
+trigger: none
+
+resources:
+  pipelines:
+    - pipeline: stagingPipeline
+      source: 'deploy-staging'
+      trigger:
+        branches:
+          include: [main]
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  - group: aks-cicd-common
+  - name: imageTag
+    value: '$(resources.pipeline.stagingPipeline.runName)'
+
+stages:
+  - stage: DeployProd
+    displayName: 'Deploy to AKS (production)'
+    jobs:
+      - deployment: DeployProd
+        displayName: 'Rollout prod namespace (auto-rollback armed)'
+        environment: 'aks-prod'      # Approval gate #2 lives on this Environment
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - template: templates/deploy-services.yml
+                  parameters:
+                    environment: 'prod'
+                    rollbackOnFailure: true
+
+  - stage: NotifyProd
+    displayName: 'Slack Notification'
+    dependsOn: DeployProd
+    condition: always()
+    jobs:
+      - job: Notify
+        steps:
+          - task: AzureKeyVault@2
+            displayName: 'Fetch Slack webhook from Key Vault'
+            inputs:
+              azureSubscription: '$(azureServiceConnection)'
+              KeyVaultName: '$(keyVaultName)'
+              SecretsFilter: 'slack-webhook-url'
+          - template: templates/slack-notify.yml
+            parameters:
+              stageName: 'Deploy PROD'
+              status: 'succeeded'
+              condition: "eq(stageDependencies.DeployProd.result, 'Succeeded')"
+          - template: templates/slack-notify.yml
+            parameters:
+              stageName: 'Deploy PROD (rollback may have executed)'
+              status: 'failed'
+              condition: "ne(stageDependencies.DeployProd.result, 'Succeeded')"
